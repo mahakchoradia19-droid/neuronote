@@ -42,6 +42,27 @@ export async function openDb() {
 
     CREATE INDEX IF NOT EXISTS idx_chunks_doc_id ON chunks(doc_id);
     CREATE INDEX IF NOT EXISTS idx_graphs_doc_id ON graphs(doc_id);
+
+    CREATE TABLE IF NOT EXISTS flashcards (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      doc_id INTEGER NOT NULL,
+      node_id TEXT NOT NULL,
+      flashcard TEXT NOT NULL,
+      quality INTEGER DEFAULT 0,
+      ease REAL DEFAULT 2.5,
+      interval INTEGER DEFAULT 0,
+      repetitions INTEGER DEFAULT 0,
+      next_due DATETIME DEFAULT CURRENT_TIMESTAMP,
+      last_review DATETIME,
+      review_count INTEGER DEFAULT 0,
+      suspended INTEGER DEFAULT 0,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY (doc_id) REFERENCES documents(id) ON DELETE CASCADE,
+      UNIQUE(doc_id, node_id)
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_flashcards_doc_due ON flashcards(doc_id, next_due);
+    CREATE INDEX IF NOT EXISTS idx_flashcards_review ON flashcards(last_review);
   `);
 
   globalForDb.__scholarDb = db;

@@ -1,15 +1,14 @@
 import { NextResponse } from 'next/server';
 import { PDFParse } from 'pdf-parse';
 import { processTextToGraph } from '@/lib/ai/processor';
-import { saveDocumentGraph, saveDocumentChunks } from '@/lib/db';
+import { saveDocumentGraph, saveDocumentChunks, openDb } from '@/lib/db';
 import { rateLimit } from '@/lib/rate-limit';
 
 export const runtime = 'nodejs';
 
-const MAX_FILE_SIZE = 25 * 1024 * 1024; // 25 MB
+const MAX_FILE_SIZE = 25 * 1024 * 1024;
 
 function sanitizeFilename(name) {
-  // Strip any path components and control characters, cap length
   const base = String(name || 'document.pdf').split(/[\\/]/).pop();
   return base.replace(/[\x00-\x1f\x7f]/g, '').slice(0, 200) || 'document.pdf';
 }
@@ -40,7 +39,6 @@ export async function POST(request) {
 
     const buffer = new Uint8Array(await file.arrayBuffer());
 
-    // Verify the PDF magic bytes (%PDF) before handing it to the parser
     const magic = String.fromCharCode(...buffer.slice(0, 4));
     if (magic !== '%PDF') {
       return NextResponse.json({ error: 'File is not a valid PDF' }, { status: 415 });
@@ -68,6 +66,26 @@ export async function POST(request) {
 
     const docId = await saveDocumentGraph(sanitizeFilename(file.name), graphData.nodes, graphData.links);
     await saveDocumentChunks(docId, chunks);
+
+    // Create flashcards from the generated nodes
+    const db = await openDb();
+    await db.exec('BEGIN');
+    try {
+      const stmt = await db.prepare(
+        `INSERT INTO flashcards (doc_id, node_id, flashcard, next_due)
+         VALUES (?, ?, ?, datetime("now"))`
+      );
+      for (const node of graphData.nodes) {
+        if (node.flashcard) {
+          await stmt.run([docId, node.id, node.flashcard]);
+        }
+      }
+      await stmt.finalize();
+      await db.exec('COMMIT');
+    } catch (error) {
+      await db.exec('ROLLBACK');
+      throw error;
+    }
 
     return NextResponse.json({ success: true, docId });
   } catch (error) {
