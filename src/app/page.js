@@ -1,66 +1,183 @@
-import Image from "next/image";
-import styles from "./page.module.css";
+'use client';
+import { useState, useEffect } from 'react';
+import dynamic from 'next/dynamic';
+import { motion } from 'framer-motion';
+import SidePanel from '@/components/SidePanel';
+import Paywall from '@/components/Paywall';
+
+// Dynamically import GraphViewer because it relies on window
+const GraphViewer = dynamic(() => import('@/components/GraphViewer'), { ssr: false });
 
 export default function Home() {
+  const [isSubscribed, setIsSubscribed] = useState(false);
+  const [file, setFile] = useState(null);
+  const [isUploading, setIsUploading] = useState(false);
+  const [graphData, setGraphData] = useState(null);
+  const [selectedNode, setSelectedNode] = useState(null);
+  const [savedGraphs, setSavedGraphs] = useState([]);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    fetch('/api/graphs')
+      .then(res => res.json())
+      .then(data => {
+        if (data.documents) {
+          setSavedGraphs(data.documents);
+        }
+      })
+      .catch(err => console.error("Error fetching graphs:", err));
+  }, []);
+
+  const handleUpload = async (e) => {
+    e.preventDefault();
+    if (!file) return;
+
+    setIsUploading(true);
+    setError('');
+
+    const formData = new FormData();
+    formData.append('file', file);
+
+    try {
+      const res = await fetch('/api/upload', {
+        method: 'POST',
+        body: formData,
+      });
+      const data = await res.json();
+      
+      if (!res.ok) throw new Error(data.error || 'Upload failed');
+      
+      await loadGraph(data.docId);
+      
+      const graphsRes = await fetch('/api/graphs');
+      const graphsData = await graphsRes.json();
+      if (graphsData.documents) setSavedGraphs(graphsData.documents);
+      
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setIsUploading(false);
+    }
+  };
+
+  const loadGraph = async (docId) => {
+    try {
+      const res = await fetch(`/api/graphs/${docId}`);
+      if (!res.ok) throw new Error('Failed to load graph');
+      const data = await res.json();
+      setGraphData(data);
+      setSelectedNode(null); 
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
   return (
-    <div className={styles.page}>
-      <main className={styles.main}>
-        <Image
-          className={styles.logo}
-          src="/next.svg"
-          alt="Next.js logo"
-          width={100}
-          height={20}
-          priority
-        />
-        <div className={styles.intro}>
-          <h1>To get started, edit the page.js file.</h1>
-          <p>
-            Looking for a starting point or more instructions? Head over to{" "}
-            <a
-              href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              Templates
-            </a>{" "}
-            or the{" "}
-            <a
-              href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              Learning
-            </a>{" "}
-            center.
-          </p>
-        </div>
-        <div className={styles.ctas}>
-          <a
-            className={styles.primary}
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
+    <main style={{ position: 'relative', width: '100vw', height: '100vh', overflow: 'hidden' }}>
+      
+      {!isSubscribed && <Paywall onUnlock={() => setIsSubscribed(true)} />}
+
+      {/* 3D Background Layer */}
+      {graphData ? (
+        <GraphViewer graphData={graphData} onNodeClick={setSelectedNode} />
+      ) : (
+        <motion.div 
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 0.5 }}
+          style={{ position: 'absolute', top: '50%', left: '50%', transform: 'translate(-50%, -50%)', pointerEvents: 'none' }}
+        >
+          {isUploading ? 'Processing textbook with AI...' : 'Upload a PDF or select a saved graph to begin.'}
+        </motion.div>
+      )}
+
+      {/* Side Panel for Node Details & AI Tutor */}
+      <SidePanel node={selectedNode} docId={graphData ? graphData.docId : null} onClose={() => setSelectedNode(null)} />
+
+      {/* Main Glassmorphic UI Overlay (Top Left) */}
+      <motion.div 
+        initial={{ x: -100, opacity: 0 }}
+        animate={{ x: 0, opacity: 1 }}
+        transition={{ type: 'spring', damping: 20, delay: 0.2 }}
+        className="glass-panel"
+        style={{ 
+          position: 'absolute', 
+          top: '20px', 
+          left: '20px', 
+          padding: '20px', 
+          width: '350px',
+          zIndex: 10,
+          boxShadow: '0 10px 30px rgba(0,0,0,0.3)'
+        }}
+      >
+        <h1 style={{ fontSize: '1.8rem', marginBottom: '5px', color: 'var(--primary)', fontWeight: 800, background: 'linear-gradient(90deg, #3b82f6, #8b5cf6)', WebkitBackgroundClip: 'text', WebkitTextFillColor: 'transparent' }}>
+          ScholarNode Pro
+        </h1>
+        <p style={{ color: '#94a3b8', fontSize: '0.9rem', marginBottom: '20px' }}>
+          Elite AI Tutoring Engine
+        </p>
+
+        {error && (
+          <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }} style={{ background: 'rgba(239, 68, 68, 0.2)', color: '#fca5a5', padding: '10px', borderRadius: '8px', marginBottom: '15px', fontSize: '0.85rem' }}>
+            {error}
+          </motion.div>
+        )}
+
+        <form onSubmit={handleUpload} style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+          <label style={{ fontSize: '0.85rem', color: '#cbd5e1' }}>Upload new textbook (PDF)</label>
+          <input 
+            type="file" 
+            accept=".pdf" 
+            onChange={(e) => setFile(e.target.files[0])} 
+            className="glass-input"
+          />
+          <motion.button 
+            whileHover={!file || isUploading ? {} : { scale: 1.02 }}
+            whileTap={!file || isUploading ? {} : { scale: 0.98 }}
+            type="submit" 
+            className="glass-button" 
+            disabled={!file || isUploading}
+            style={{ 
+              opacity: (!file || isUploading) ? 0.5 : 1,
+              background: isUploading ? 'var(--surface-border)' : 'var(--primary)',
+              color: 'white',
+              border: 'none',
+              marginTop: '5px',
+              display: 'flex',
+              justifyContent: 'center',
+              alignItems: 'center'
+            }}
           >
-            <Image
-              className={styles.logo}
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={16}
-              height={16}
-            />
-            Deploy Now
-          </a>
-          <a
-            className={styles.secondary}
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Documentation
-          </a>
-        </div>
-      </main>
-    </div>
+            {isUploading ? (
+              <motion.div
+                animate={{ rotate: 360 }}
+                transition={{ repeat: Infinity, duration: 1, ease: 'linear' }}
+                style={{ width: '16px', height: '16px', border: '2px solid white', borderTopColor: 'transparent', borderRadius: '50%' }}
+              />
+            ) : 'Generate 3D Mind Map'}
+          </motion.button>
+        </form>
+
+        {savedGraphs.length > 0 && (
+          <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} style={{ marginTop: '25px', borderTop: '1px solid var(--surface-border)', paddingTop: '15px' }}>
+            <h3 style={{ fontSize: '0.9rem', color: '#cbd5e1', marginBottom: '10px' }}>Your Saved Graphs</h3>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', maxHeight: '200px', overflowY: 'auto' }}>
+              {savedGraphs.map((doc, idx) => (
+                <motion.button
+                  initial={{ opacity: 0, x: -10 }}
+                  animate={{ opacity: 1, x: 0 }}
+                  transition={{ delay: idx * 0.05 }}
+                  key={doc.id}
+                  onClick={() => loadGraph(doc.id)}
+                  className="glass-button"
+                  style={{ textAlign: 'left', fontSize: '0.85rem', padding: '8px 12px' }}
+                >
+                  📄 {doc.filename}
+                </motion.button>
+              ))}
+            </div>
+          </motion.div>
+        )}
+      </motion.div>
+    </main>
   );
 }

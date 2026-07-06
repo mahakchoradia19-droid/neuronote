@@ -1,36 +1,69 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# ScholarNode
 
-## Getting Started
+Turn any PDF textbook into an **interactive 3D knowledge graph** — with AI-generated summaries, flashcards, MCQs, and a RAG-powered tutor you can chat with about the material.
 
-First, run the development server:
+Built with Next.js (App Router), React 19, Three.js / react-force-graph-3d, Google Gemini, and SQLite.
+
+## How it works
+
+1. **Upload** a PDF textbook. The server extracts its text with `pdf-parse`.
+2. **Gemini** converts the text into a knowledge graph: concepts (nodes) with summaries, formulas, exam-importance scores, flashcards, and MCQs, plus the relationships (links) between them.
+3. The text is also **chunked and embedded** (`gemini-embedding-001`) and stored in SQLite for retrieval.
+4. Explore the graph in **3D** — click a node to see its summary and practice material, or ask the **AI tutor** anything; answers are grounded in your document via cosine-similarity retrieval (RAG).
+
+## Getting started
 
 ```bash
+npm install
+cp .env.example .env   # then add your GEMINI_API_KEY
 npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Open [http://localhost:3000](http://localhost:3000), upload a PDF, and click "Generate 3D Mind Map".
 
-You can start editing the page by modifying `app/page.js`. The page auto-updates as you edit the file.
+### Environment variables
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+| Variable | Required | Description |
+| --- | --- | --- |
+| `GEMINI_API_KEY` | Yes | Google AI Studio API key ([get one here](https://aistudio.google.com/apikey)) |
+| `GEMINI_GRAPH_MODEL` | No | Model for graph generation (default `gemini-2.5-pro`) |
+| `GEMINI_CHAT_MODEL` | No | Model for tutor chat (default `gemini-2.5-flash`) |
+| `GEMINI_EMBEDDING_MODEL` | No | Embedding model (default `gemini-embedding-001`) |
+| `DATABASE_PATH` | No | SQLite file path (default `./scholar.sqlite`) |
 
-## Learn More
+## Project structure
 
-To learn more about Next.js, take a look at the following resources:
+```
+src/
+├── app/
+│   ├── page.js                  # Main UI: upload form, saved graphs, 3D canvas
+│   └── api/
+│       ├── upload/route.js      # PDF → text → graph + embeddings → SQLite
+│       ├── chat/route.js        # RAG chat endpoint
+│       ├── graphs/route.js      # List saved documents
+│       └── graphs/[id]/route.js # Fetch a saved graph
+├── components/
+│   ├── GraphViewer.jsx          # 3D force-directed graph (Three.js)
+│   ├── SidePanel.jsx            # Node details, flashcards, MCQs, tutor chat
+│   └── Paywall.jsx              # Demo subscription gate (no real payments)
+└── lib/
+    ├── db.js                    # SQLite access + cosine-similarity search
+    ├── rate-limit.js            # Best-effort in-memory rate limiter
+    └── ai/processor.js          # Gemini graph generation, embeddings, chat
+```
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+## Security notes
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+- Uploads are validated (PDF magic bytes, MIME/extension, 25 MB cap) and filenames sanitized.
+- All SQL uses parameterized queries; API inputs are validated and errors are returned as generic messages (details stay in server logs).
+- Upload and chat endpoints are rate limited per client (in-memory — swap in Redis/Upstash for multi-instance deployments).
+- There is **no authentication yet**: all uploaded documents are visible to anyone with access to the instance. Don't deploy publicly with sensitive documents until auth is added.
+- The paywall is a UI demo only — it performs no real payment and gates nothing server-side.
 
-## Deploy on Vercel
+## Roadmap ideas
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+- User accounts + per-user document ownership
+- Streaming chat responses
+- sqlite-vec / pgvector for scalable similarity search
+- Spaced-repetition scheduling for flashcards
+- Export to Anki
