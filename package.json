@@ -1,12 +1,19 @@
 {
   "name": "scholarnode",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "private": true,
+  "description": "Turn any PDF textbook into an interactive 3D knowledge graph with AI-generated summaries, flashcards, spaced-repetition review, and a RAG-powered tutor.",
+  "license": "MIT",
+  "engines": {
+    "node": ">=18.18.0"
+  },
   "scripts": {
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "test": "vitest run",
+    "test:watch": "vitest"
   },
   "dependencies": {
     "@google/generative-ai": "^0.24.1",
@@ -23,6 +30,7 @@
   },
   "devDependencies": {
     "eslint": "^9",
-    "eslint-config-next": "16.2.10"
+    "eslint-config-next": "16.2.10",
+    "vitest": "^3.2.7"
   }
 }

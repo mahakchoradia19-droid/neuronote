@@ -39,8 +39,11 @@ export const SM2 = {
       repetitions += 1;
     }
 
-    // Adjust ease factor (EF) — determines card difficulty
-    ease = Math.max(1.3, ease + 0.1 * (5 - quality));
+    // Adjust the ease factor (EF) using the canonical SM-2 formula: easy
+    // answers raise EF (longer intervals), hard answers lower it (shorter
+    // intervals), floored at 1.3 so a card never gets stuck at zero spacing.
+    const q = 5 - quality;
+    ease = Math.max(1.3, ease + (0.1 - q * (0.08 + q * 0.02)));
 
     const nextDue = new Date();
     nextDue.setDate(nextDue.getDate() + interval);

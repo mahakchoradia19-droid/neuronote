@@ -3,7 +3,6 @@ import { useState, useEffect } from 'react';
 import dynamic from 'next/dynamic';
 import { motion } from 'framer-motion';
 import SidePanel from '@/components/SidePanel';
-import Paywall from '@/components/Paywall';
 
 // Dynamically import GraphViewer because it relies on window
 const GraphViewer = dynamic(() => import('@/components/GraphViewer'), { ssr: false });
@@ -11,7 +10,6 @@ const GraphViewer = dynamic(() => import('@/components/GraphViewer'), { ssr: fal
 const MAX_REFERENCE_IMAGES = 5;
 
 export default function Home() {
-  const [isSubscribed, setIsSubscribed] = useState(false);
   const [file, setFile] = useState(null);
   const [referenceImages, setReferenceImages] = useState([]);
   const [customPrompt, setCustomPrompt] = useState('');
@@ -88,8 +86,6 @@ export default function Home() {
 
   return (
     <main style={{ position: 'relative', width: '100vw', height: '100vh', overflow: 'hidden' }}>
-      
-      {!isSubscribed && <Paywall onUnlock={() => setIsSubscribed(true)} />}
 
       {/* 3D Background Layer */}
       {graphData ? (
@@ -124,10 +120,10 @@ export default function Home() {
         }}
       >
         <h1 style={{ fontSize: '1.8rem', marginBottom: '5px', color: 'var(--primary)', fontWeight: 800, background: 'linear-gradient(90deg, #3b82f6, #8b5cf6)', WebkitBackgroundClip: 'text', WebkitTextFillColor: 'transparent' }}>
-          ScholarNode Pro
+          ScholarNode
         </h1>
         <p style={{ color: '#94a3b8', fontSize: '0.9rem', marginBottom: '20px' }}>
-          Elite AI Tutoring Engine
+          Turn any PDF into a 3D knowledge graph
         </p>
 
         {error && (

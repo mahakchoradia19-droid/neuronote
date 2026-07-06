@@ -1,69 +1,170 @@
 # ScholarNode
 
-Turn any PDF textbook into an **interactive 3D knowledge graph** — with AI-generated summaries, flashcards, MCQs, and a RAG-powered tutor you can chat with about the material.
+Turn any PDF textbook into an **interactive 3D knowledge graph** — with AI-generated concept summaries, auto-built flashcards, spaced-repetition review, and a RAG-powered tutor you can chat with about the material.
 
-Built with Next.js (App Router), React 19, Three.js / react-force-graph-3d, Google Gemini, and SQLite.
+Upload a PDF (optionally alongside a photo of your syllabus and a custom prompt), and ScholarNode extracts the text, asks Gemini to distill it into interconnected concepts, renders them as a force-directed 3D graph, and indexes the full document so you can ask grounded questions about it.
 
-## How it works
+Built with Next.js (App Router), React 19, Three.js, Google Gemini, and SQLite.
 
-1. **Upload** a PDF textbook. The server extracts its text with `pdf-parse`.
-2. **Gemini** converts the text into a knowledge graph: concepts (nodes) with summaries, formulas, exam-importance scores, flashcards, and MCQs, plus the relationships (links) between them.
-3. The text is also **chunked and embedded** (`gemini-embedding-001`) and stored in SQLite for retrieval.
-4. Explore the graph in **3D** — click a node to see its summary and practice material, or ask the **AI tutor** anything; answers are grounded in your document via cosine-similarity retrieval (RAG).
+---
+
+## Features
+
+- **PDF → 3D knowledge graph.** Concepts become nodes (sized/coloured by exam importance); relationships become links you can fly through.
+- **Multimodal, steerable generation.** Attach reference photos (syllabus, extra pages, handwritten notes) and free-text instructions like *"focus on chapters 3–5"* — Gemini factors them into what it emphasises.
+- **Auto study material.** Every concept comes with an engaging summary, key formulas, an active-recall flashcard, and an exam-style MCQ.
+- **Spaced-repetition review.** Flashcards are scheduled with the SM-2 algorithm (the one behind Anki); a daily review queue surfaces cards exactly when you're about to forget them.
+- **RAG-powered tutor.** Ask anything about the document; answers are grounded in the most relevant passages via embedding + cosine-similarity retrieval.
+- **Free-tier resilient.** Retries with backoff, request pacing, chunk sampling, and graceful partial-indexing so large books work on a free Gemini key instead of hard-failing.
+
+---
+
+## Tech stack
+
+| Layer | Choice | Why |
+| --- | --- | --- |
+| Framework | Next.js 16 (App Router) | Co-locate the UI and API route handlers in one deployable app |
+| UI | React 19 + Framer Motion | Declarative components with polished animation |
+| 3D | Three.js via `react-force-graph-3d` | Battle-tested force-directed graph rendering in WebGL |
+| AI | Google Gemini (`@google/generative-ai`) | Multimodal generation + embeddings from one provider |
+| Storage | SQLite (`sqlite` / `sqlite3`) | Zero-config local persistence; trivial to swap for Postgres |
+| PDF | `pdf2json` | Pure-JS text extraction, no native/binary dependency |
+| Tests | Vitest | Fast unit tests for the pure-logic core |
+
+---
 
 ## Getting started
 
+**Prerequisites:** Node.js ≥ 18.18 (see `.nvmrc`) and a free [Google AI Studio API key](https://aistudio.google.com/apikey).
+
 ```bash
 npm install
-cp .env.example .env   # then add your GEMINI_API_KEY
+cp .env.example .env.local     # then paste your GEMINI_API_KEY
 npm run dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000), upload a PDF, and click "Generate 3D Mind Map".
+Open [http://localhost:3000](http://localhost:3000), upload a PDF, and click **Generate 3D Mind Map**.
+
+### Scripts
+
+| Command | Description |
+| --- | --- |
+| `npm run dev` | Start the dev server |
+| `npm run build` | Production build |
+| `npm start` | Serve the production build |
+| `npm run lint` | ESLint (Next.js core-web-vitals config) |
+| `npm test` | Run the Vitest unit suite |
+| `npm run test:watch` | Watch-mode tests |
 
 ### Environment variables
 
-| Variable | Required | Description |
-| --- | --- | --- |
-| `GEMINI_API_KEY` | Yes | Google AI Studio API key ([get one here](https://aistudio.google.com/apikey)) |
-| `GEMINI_GRAPH_MODEL` | No | Model for graph generation (default `gemini-2.5-pro`) |
-| `GEMINI_CHAT_MODEL` | No | Model for tutor chat (default `gemini-2.5-flash`) |
-| `GEMINI_EMBEDDING_MODEL` | No | Embedding model (default `gemini-embedding-001`) |
-| `DATABASE_PATH` | No | SQLite file path (default `./scholar.sqlite`) |
+| Variable | Required | Default | Description |
+| --- | --- | --- | --- |
+| `GEMINI_API_KEY` | Yes | — | Google AI Studio API key |
+| `GEMINI_GRAPH_MODEL` | No | `gemini-2.5-flash` | Graph generation model (use `gemini-2.5-pro` on a paid key for richer graphs) |
+| `GEMINI_CHAT_MODEL` | No | `gemini-2.5-flash` | Tutor chat model |
+| `GEMINI_EMBEDDING_MODEL` | No | `gemini-embedding-001` | Embedding model for RAG |
+| `DATABASE_PATH` | No | `./scholar.sqlite` | SQLite file location |
 
-## Project structure
+---
+
+## Architecture
+
+```
+                 ┌────────────────────────── Browser (React / Three.js) ──────────────────────────┐
+                 │  page.js: upload form + saved graphs   GraphViewer: 3D graph   SidePanel: tutor  │
+                 └───────────────┬─────────────────────────────────┬──────────────────────────────┘
+                                 │ multipart upload                 │ chat / review
+                                 ▼                                  ▼
+        ┌─────────────────────────────────┐        ┌──────────────────────────────────────┐
+        │  POST /api/upload               │        │  POST /api/chat                       │
+        │  1. extract PDF text (pdf2json) │        │  1. embed the question                │
+        │  2. Gemini → knowledge graph    │        │  2. cosine-similarity search chunks   │
+        │  3. embed chunks for RAG        │        │  3. Gemini answers from top passages  │
+        │  4. persist graph + flashcards  │        └──────────────────────────────────────┘
+        └────────────────┬────────────────┘
+                         ▼
+                 ┌───────────────┐     GET /api/graphs, /api/graphs/[id]
+                 │  SQLite       │     POST /api/review/grade, GET /api/review/queue
+                 │  documents    │
+                 │  graphs       │
+                 │  chunks       │
+                 │  flashcards   │
+                 └───────────────┘
+```
+
+See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the full request lifecycle and data model.
+
+### Project structure
 
 ```
 src/
 ├── app/
-│   ├── page.js                  # Main UI: upload form, saved graphs, 3D canvas
+│   ├── page.js                  # Upload form, saved graphs, 3D canvas orchestration
+│   ├── layout.js / globals.css  # Root layout + design tokens
 │   └── api/
-│       ├── upload/route.js      # PDF → text → graph + embeddings → SQLite
-│       ├── chat/route.js        # RAG chat endpoint
-│       ├── graphs/route.js      # List saved documents
-│       └── graphs/[id]/route.js # Fetch a saved graph
+│       ├── upload/route.js       # PDF + images + prompt → graph + embeddings → SQLite
+│       ├── chat/route.js         # RAG chat endpoint
+│       ├── graphs/route.js       # List saved documents
+│       ├── graphs/[id]/route.js  # Fetch a saved graph
+│       └── review/               # Spaced-repetition queue + grading
 ├── components/
 │   ├── GraphViewer.jsx          # 3D force-directed graph (Three.js)
 │   ├── SidePanel.jsx            # Node details, flashcards, MCQs, tutor chat
-│   └── Paywall.jsx              # Demo subscription gate (no real payments)
+│   └── ReviewMode.jsx           # Flip-card spaced-repetition session
 └── lib/
-    ├── db.js                    # SQLite access + cosine-similarity search
-    ├── rate-limit.js            # Best-effort in-memory rate limiter
-    └── ai/processor.js          # Gemini graph generation, embeddings, chat
+    ├── ai/processor.js          # Gemini I/O: graph generation, embeddings, chat, retries
+    ├── graph.js                 # Pure: parse + sanitize model output  (unit-tested)
+    ├── similarity.js            # Pure: cosine similarity              (unit-tested)
+    ├── spaced-repetition.js     # SM-2 scheduling                      (unit-tested)
+    ├── db.js                    # SQLite schema + queries
+    └── rate-limit.js            # Per-client in-memory rate limiter
 ```
+
+---
+
+## Testing
+
+The pure-logic core — graph sanitization, cosine similarity, and SM-2 scheduling — is separated from I/O and covered by fast unit tests:
+
+```bash
+npm test
+```
+
+```
+✓ src/lib/similarity.test.js        (7 tests)
+✓ src/lib/spaced-repetition.test.js (8 tests)
+✓ src/lib/graph.test.js             (13 tests)
+```
+
+---
+
+## Design decisions & trade-offs
+
+- **Separation of pure logic from I/O.** Graph sanitization, similarity, and scheduling live in dependency-free modules so they're unit-testable without a database or network — and reusable if the storage/AI layers change.
+- **Defensive AI boundaries.** Model output is never trusted: JSON is fence-stripped and recovered, every field is type-checked, clamped, and length-capped, node ids are deduped, and dangling links are dropped before anything reaches the DB or renderer.
+- **Free-tier first.** Defaults, chunk sampling, batch pacing, and retry/backoff are tuned so a large textbook works on a free Gemini key. Embedding is best-effort: if quota runs out mid-index, the graph still saves and the user is told chat coverage is partial.
+- **SQLite over a hosted DB.** Keeps the project zero-config to clone and run; the `db.js` boundary is thin enough to swap for Postgres + pgvector when scale demands it.
+
+---
 
 ## Security notes
 
-- Uploads are validated (PDF magic bytes, MIME/extension, 25 MB cap) and filenames sanitized.
-- All SQL uses parameterized queries; API inputs are validated and errors are returned as generic messages (details stay in server logs).
-- Upload and chat endpoints are rate limited per client (in-memory — swap in Redis/Upstash for multi-instance deployments).
-- There is **no authentication yet**: all uploaded documents are visible to anyone with access to the instance. Don't deploy publicly with sensitive documents until auth is added.
-- The paywall is a UI demo only — it performs no real payment and gates nothing server-side.
+- Uploads are validated (PDF magic bytes, MIME/extension, 25 MB cap); reference images are allow-listed by type and magic-byte-verified. Filenames are sanitized.
+- All SQL uses parameterized queries. API inputs are validated; errors return generic messages while details stay in server logs.
+- Upload/chat/review endpoints are rate-limited per client (in-memory — swap for Redis/Upstash across multiple instances).
+- **No authentication yet:** every uploaded document is visible to anyone with access to the instance. Add auth before deploying publicly with sensitive material.
 
-## Roadmap ideas
+---
 
-- User accounts + per-user document ownership
-- Streaming chat responses
-- sqlite-vec / pgvector for scalable similarity search
-- Spaced-repetition scheduling for flashcards
-- Export to Anki
+## Known limitations & roadmap
+
+- **Graph scope.** The graph is built from the first ~80k characters (~40–50 pages) of a document to fit one free-tier request; RAG/chat covers the whole book via sampled embeddings.
+- **Single-user.** No accounts or per-user ownership yet.
+- **Next:** user auth · streaming chat responses · sqlite-vec / pgvector for scalable retrieval · Anki export · a progress/mastery dashboard.
+
+---
+
+## License
+
+[MIT](LICENSE)

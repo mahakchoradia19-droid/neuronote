@@ -1,4 +1,5 @@
 import { GoogleGenerativeAI } from '@google/generative-ai';
+import { parseModelJson, sanitizeGraph } from '../graph';
 
 // Models are env-overridable. Defaults are chosen to work on the FREE tier:
 // gemini-2.5-flash has the most generous free quota; gemini-2.5-pro has
@@ -8,7 +9,6 @@ const CHAT_MODEL = process.env.GEMINI_CHAT_MODEL || 'gemini-2.5-flash';
 const EMBEDDING_MODEL = process.env.GEMINI_EMBEDDING_MODEL || 'gemini-embedding-001';
 
 const MAX_PROMPT_CHARS = 80_000;
-const MAX_NODES = 40;
 // Bigger chunks + a hard cap keep huge textbooks within free-tier embedding
 // quotas; chunks are sampled evenly so the whole book stays covered.
 const CHUNK_SIZE = 2000;
@@ -73,56 +73,6 @@ async function withRetry(fn, { retries = 3, baseDelayMs = 2500, label = 'gemini'
     }
   }
   throw lastError;
-}
-
-// Gemini occasionally wraps JSON in markdown fences even in JSON mode.
-function parseModelJson(text) {
-  const trimmed = text.trim().replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/, '');
-  try {
-    return JSON.parse(trimmed);
-  } catch {
-    const start = trimmed.indexOf('{');
-    const end = trimmed.lastIndexOf('}');
-    if (start === -1 || end <= start) throw new Error('Model did not return valid JSON');
-    return JSON.parse(trimmed.slice(start, end + 1));
-  }
-}
-
-// Validate and sanitize the AI-generated graph so malformed model output
-// can never reach the database or the renderer.
-function sanitizeGraph(raw) {
-  if (!raw || !Array.isArray(raw.nodes) || !Array.isArray(raw.links)) {
-    throw new Error('Model returned an invalid graph structure');
-  }
-
-  const seen = new Set();
-  const nodes = [];
-  for (const n of raw.nodes) {
-    if (!n || typeof n.id !== 'string' || !n.id.trim()) continue;
-    const id = n.id.trim().slice(0, 100);
-    if (seen.has(id)) continue;
-    seen.add(id);
-
-    const importance = Math.min(10, Math.max(1, Math.round(Number(n.importance) || 5)));
-    nodes.push({
-      id,
-      label: String(n.label ?? id).slice(0, 200),
-      summary: String(n.summary ?? '').slice(0, 2000),
-      formulas: String(n.formulas ?? '').slice(0, 2000),
-      importance,
-      val: Math.min(20, Math.max(1, Math.round(Number(n.val) || importance))),
-      flashcard: String(n.flashcard ?? '').slice(0, 1000),
-      mcq: String(n.mcq ?? '').slice(0, 2000),
-    });
-    if (nodes.length >= MAX_NODES) break;
-  }
-
-  const links = raw.links
-    .filter(l => l && seen.has(l.source) && seen.has(l.target) && l.source !== l.target)
-    .map(l => ({ source: l.source, target: l.target }));
-
-  if (nodes.length === 0) throw new Error('Model returned no usable concepts');
-  return { nodes, links };
 }
 
 const ALLOWED_IMAGE_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/heif']);
