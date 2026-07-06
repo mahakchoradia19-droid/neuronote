@@ -1,7 +1,6 @@
 'use client';
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { RotateCcw, Volume2 } from 'lucide-react';
 
 export default function ReviewMode({ docId, onClose }) {
   const [queue, setQueue] = useState([]);
@@ -11,11 +10,7 @@ export default function ReviewMode({ docId, onClose }) {
   const [loading, setLoading] = useState(true);
   const [stats, setStats] = useState(null);
 
-  useEffect(() => {
-    fetchQueue();
-  }, [docId]);
-
-  const fetchQueue = async () => {
+  const fetchQueue = useCallback(async () => {
     try {
       const res = await fetch(`/api/review/queue?docId=${docId}`);
       const data = await res.json();
@@ -29,7 +24,14 @@ export default function ReviewMode({ docId, onClose }) {
       console.error('Failed to load review queue:', err);
       setLoading(false);
     }
-  };
+  }, [docId]);
+
+  useEffect(() => {
+    // Async fetch-on-mount; setState calls happen after an awaited network
+    // call, not synchronously during the effect, so there's no render loop.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    fetchQueue();
+  }, [fetchQueue]);
 
   const handleGrade = async (quality) => {
     if (!current) return;

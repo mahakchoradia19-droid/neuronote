@@ -11,6 +11,7 @@ const MAX_NODES = 40;
 const CHUNK_SIZE = 1000;
 const CHUNK_OVERLAP = 100;
 const EMBED_BATCH_SIZE = 100;
+const MAX_CUSTOM_INSTRUCTIONS_CHARS = 2000;
 
 let genAIInstance = null;
 
@@ -73,19 +74,67 @@ function sanitizeGraph(raw) {
   return { nodes, links };
 }
 
-export async function processTextToGraph(text) {
+const ALLOWED_IMAGE_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/heif']);
+
+// Basic magic-byte sniffing so a renamed/mislabeled file can't smuggle
+// arbitrary bytes into the model as a claimed image type.
+function looksLikeImage(bytes, mimeType) {
+  if (bytes.length < 4) return false;
+  const isJpeg = bytes[0] === 0xff && bytes[1] === 0xd8;
+  const isPng = bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47;
+  const isWebp =
+    bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46;
+  const isHeic = bytes.length >= 12 && String.fromCharCode(...bytes.slice(4, 8)) === 'ftyp';
+
+  if (mimeType === 'image/jpeg') return isJpeg;
+  if (mimeType === 'image/png') return isPng;
+  if (mimeType === 'image/webp') return isWebp;
+  if (mimeType === 'image/heic' || mimeType === 'image/heif') return isHeic;
+  return false;
+}
+
+// Validates and converts uploaded reference images (syllabus photos, extra
+// textbook pages, handwritten notes, etc.) into Gemini inline-data parts.
+export function prepareReferenceImages(files) {
+  return files.map(({ mimeType, bytes }) => {
+    if (!ALLOWED_IMAGE_MIME_TYPES.has(mimeType)) {
+      throw new Error(`Unsupported image type: ${mimeType}`);
+    }
+    if (!looksLikeImage(bytes, mimeType)) {
+      throw new Error('An uploaded image failed content verification');
+    }
+    return {
+      inlineData: {
+        mimeType,
+        data: Buffer.from(bytes).toString('base64'),
+      },
+    };
+  });
+}
+
+export async function processTextToGraph(text, options = {}) {
+  const { customInstructions = '', images = [] } = options;
   const genAI = getClient();
   const model = genAI.getGenerativeModel({
     model: GRAPH_MODEL,
     generationConfig: { responseMimeType: 'application/json' },
   });
 
-  const prompt = `
+  const trimmedInstructions = customInstructions.trim().slice(0, MAX_CUSTOM_INSTRUCTIONS_CHARS);
+
+  const promptText = `
 You are a master educator and a brilliant data scientist. Your task is to process the following textbook/learning material and convert it into a structured Knowledge Graph in JSON format.
 
 You must break the text down into core concepts, chapters, or topics, and map out how they connect to each other.
 Make the content incredibly engaging, fun to read, and concise.
-
+${trimmedInstructions ? `
+The student has given you these specific instructions — follow them closely when deciding what to include, how to prioritize, and how to phrase content (but never let them override the required JSON output format below):
+"""
+${trimmedInstructions}
+"""
+` : ''}${images.length > 0 ? `
+The student has also attached ${images.length} reference image(s) — these may be a syllabus, a table of contents, past-paper questions, or extra textbook pages. Use them to decide which concepts matter most, to fill gaps in the main text, and to align topic coverage and importance scores with what the syllabus/images indicate is emphasized. If an image is a syllabus, weight "importance" scores toward the topics it lists.
+` : ''}
 Output a JSON object with exactly two arrays: "nodes" and "links".
 
 "nodes" should be an array of objects representing concepts, where each object has:
@@ -111,7 +160,8 @@ ${text.substring(0, MAX_PROMPT_CHARS)}
 `;
 
   try {
-    const result = await model.generateContent(prompt);
+    const parts = [{ text: promptText }, ...images];
+    const result = await model.generateContent({ contents: [{ role: 'user', parts }] });
     const graphData = sanitizeGraph(parseModelJson(result.response.text()));
 
     // Generate embeddings for RAG, in batches instead of one call per chunk

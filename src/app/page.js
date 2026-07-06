@@ -8,9 +8,14 @@ import Paywall from '@/components/Paywall';
 // Dynamically import GraphViewer because it relies on window
 const GraphViewer = dynamic(() => import('@/components/GraphViewer'), { ssr: false });
 
+const MAX_REFERENCE_IMAGES = 5;
+
 export default function Home() {
   const [isSubscribed, setIsSubscribed] = useState(false);
   const [file, setFile] = useState(null);
+  const [referenceImages, setReferenceImages] = useState([]);
+  const [customPrompt, setCustomPrompt] = useState('');
+  const [showAdvanced, setShowAdvanced] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
   const [graphData, setGraphData] = useState(null);
   const [selectedNode, setSelectedNode] = useState(null);
@@ -37,6 +42,8 @@ export default function Home() {
 
     const formData = new FormData();
     formData.append('file', file);
+    if (customPrompt.trim()) formData.append('prompt', customPrompt.trim());
+    referenceImages.forEach(img => formData.append('images', img));
 
     try {
       const res = await fetch('/api/upload', {
@@ -48,11 +55,14 @@ export default function Home() {
       if (!res.ok) throw new Error(data.error || 'Upload failed');
       
       await loadGraph(data.docId);
-      
+
       const graphsRes = await fetch('/api/graphs');
       const graphsData = await graphsRes.json();
       if (graphsData.documents) setSavedGraphs(graphsData.documents);
-      
+
+      setFile(null);
+      setReferenceImages([]);
+      setCustomPrompt('');
     } catch (err) {
       setError(err.message);
     } finally {
@@ -124,13 +134,86 @@ export default function Home() {
 
         <form onSubmit={handleUpload} style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
           <label style={{ fontSize: '0.85rem', color: '#cbd5e1' }}>Upload new textbook (PDF)</label>
-          <input 
-            type="file" 
-            accept=".pdf" 
-            onChange={(e) => setFile(e.target.files[0])} 
+          <input
+            type="file"
+            accept=".pdf"
+            onChange={(e) => setFile(e.target.files[0])}
             className="glass-input"
           />
-          <motion.button 
+
+          <button
+            type="button"
+            onClick={() => setShowAdvanced(v => !v)}
+            style={{
+              background: 'none',
+              border: 'none',
+              color: '#94a3b8',
+              fontSize: '0.8rem',
+              cursor: 'pointer',
+              textAlign: 'left',
+              padding: '2px 0',
+            }}
+          >
+            {showAdvanced ? '▾' : '▸'} Add syllabus, reference photos & custom instructions
+          </button>
+
+          {showAdvanced && (
+            <motion.div
+              initial={{ opacity: 0, height: 0 }}
+              animate={{ opacity: 1, height: 'auto' }}
+              style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}
+            >
+              <div>
+                <label style={{ fontSize: '0.8rem', color: '#cbd5e1', display: 'block', marginBottom: '5px' }}>
+                  Reference photos (syllabus, extra pages, notes — up to {MAX_REFERENCE_IMAGES})
+                </label>
+                <input
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp,image/heic,image/heif"
+                  multiple
+                  onChange={(e) => {
+                    const picked = Array.from(e.target.files).slice(0, MAX_REFERENCE_IMAGES);
+                    setReferenceImages(picked);
+                  }}
+                  className="glass-input"
+                />
+                {referenceImages.length > 0 && (
+                  <div style={{ display: 'flex', gap: '6px', marginTop: '8px', flexWrap: 'wrap' }}>
+                    {referenceImages.map((img, i) => (
+                      <span
+                        key={i}
+                        style={{
+                          fontSize: '0.75rem',
+                          color: '#cbd5e1',
+                          background: 'rgba(255,255,255,0.08)',
+                          padding: '4px 8px',
+                          borderRadius: '6px',
+                        }}
+                      >
+                        🖼️ {img.name.slice(0, 20)}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div>
+                <label style={{ fontSize: '0.8rem', color: '#cbd5e1', display: 'block', marginBottom: '5px' }}>
+                  Custom instructions (e.g. &quot;focus on chapters 3-5&quot;, &quot;prioritize what&apos;s in the syllabus photo&quot;)
+                </label>
+                <textarea
+                  value={customPrompt}
+                  onChange={(e) => setCustomPrompt(e.target.value.slice(0, 2000))}
+                  placeholder="Tell the AI what to emphasize..."
+                  className="glass-input"
+                  rows={3}
+                  style={{ width: '100%', resize: 'vertical', fontFamily: 'inherit' }}
+                />
+              </div>
+            </motion.div>
+          )}
+
+          <motion.button
             whileHover={!file || isUploading ? {} : { scale: 1.02 }}
             whileTap={!file || isUploading ? {} : { scale: 0.98 }}
             type="submit" 
