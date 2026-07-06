@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { searchDocumentChunks } from '@/lib/db';
-import { chatWithTextbook, getQueryEmbedding } from '@/lib/ai/processor';
+import { chatWithTextbook, getQueryEmbedding, AIProcessingError } from '@/lib/ai/processor';
 import { rateLimit } from '@/lib/rate-limit';
 
 const MAX_QUERY_LENGTH = 2000;
@@ -38,6 +38,9 @@ export async function POST(request) {
     return NextResponse.json({ reply });
   } catch (error) {
     console.error('Chat error:', error);
+    if (error instanceof AIProcessingError && error.code === 'RATE_LIMIT') {
+      return NextResponse.json({ error: error.message }, { status: 429 });
+    }
     return NextResponse.json({ error: 'Failed to generate a reply. Please try again.' }, { status: 500 });
   }
 }

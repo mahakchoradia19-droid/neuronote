@@ -21,6 +21,7 @@ export default function Home() {
   const [selectedNode, setSelectedNode] = useState(null);
   const [savedGraphs, setSavedGraphs] = useState([]);
   const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
 
   useEffect(() => {
     fetch('/api/graphs')
@@ -39,6 +40,7 @@ export default function Home() {
 
     setIsUploading(true);
     setError('');
+    setNotice('');
 
     const formData = new FormData();
     formData.append('file', file);
@@ -53,7 +55,9 @@ export default function Home() {
       const data = await res.json();
       
       if (!res.ok) throw new Error(data.error || 'Upload failed');
-      
+
+      if (data.warning) setNotice(data.warning);
+
       await loadGraph(data.docId);
 
       const graphsRes = await fetch('/api/graphs');
@@ -129,6 +133,12 @@ export default function Home() {
         {error && (
           <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }} style={{ background: 'rgba(239, 68, 68, 0.2)', color: '#fca5a5', padding: '10px', borderRadius: '8px', marginBottom: '15px', fontSize: '0.85rem' }}>
             {error}
+          </motion.div>
+        )}
+
+        {notice && (
+          <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }} style={{ background: 'rgba(245, 158, 11, 0.15)', color: '#fcd34d', padding: '10px', borderRadius: '8px', marginBottom: '15px', fontSize: '0.85rem' }}>
+            {notice}
           </motion.div>
         )}
 

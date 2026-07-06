@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { processTextToGraph, prepareReferenceImages } from '@/lib/ai/processor';
+import { processTextToGraph, prepareReferenceImages, AIProcessingError } from '@/lib/ai/processor';
 import { saveDocumentGraph, saveDocumentChunks, openDb } from '@/lib/db';
 import { rateLimit } from '@/lib/rate-limit';
 import PDFParser from 'pdf2json';
@@ -106,7 +106,7 @@ export async function POST(request) {
       }
     }
 
-    const { graphData, chunks } = await processTextToGraph(rawText, {
+    const { graphData, chunks, embeddingsPartial } = await processTextToGraph(rawText, {
       customInstructions,
       images: referenceImageParts,
     });
@@ -141,9 +141,19 @@ export async function POST(request) {
       throw error;
     }
 
-    return NextResponse.json({ success: true, docId });
+    return NextResponse.json({
+      success: true,
+      docId,
+      ...(embeddingsPartial && {
+        warning:
+          'The graph was created, but the free API quota ran out partway through indexing the book for chat. Chat will cover only part of the document — re-upload later for full coverage.',
+      }),
+    });
   } catch (error) {
     console.error('Upload route error:', error);
+    if (error instanceof AIProcessingError && error.code === 'RATE_LIMIT') {
+      return NextResponse.json({ error: error.message }, { status: 429 });
+    }
     return NextResponse.json(
       { error: 'Failed to process the document. Please try again.' },
       { status: 500 }

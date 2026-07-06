@@ -1,16 +1,21 @@
 import { GoogleGenerativeAI } from '@google/generative-ai';
 
-// Models are env-overridable. gemini-1.5-* and text-embedding-004 are
-// deprecated — default to current generation models.
-const GRAPH_MODEL = process.env.GEMINI_GRAPH_MODEL || 'gemini-2.5-pro';
+// Models are env-overridable. Defaults are chosen to work on the FREE tier:
+// gemini-2.5-flash has the most generous free quota; gemini-2.5-pro has
+// almost none, and gemini-1.5-*/text-embedding-004 are retired for new keys.
+const GRAPH_MODEL = process.env.GEMINI_GRAPH_MODEL || 'gemini-2.5-flash';
 const CHAT_MODEL = process.env.GEMINI_CHAT_MODEL || 'gemini-2.5-flash';
 const EMBEDDING_MODEL = process.env.GEMINI_EMBEDDING_MODEL || 'gemini-embedding-001';
 
 const MAX_PROMPT_CHARS = 80_000;
 const MAX_NODES = 40;
-const CHUNK_SIZE = 1000;
-const CHUNK_OVERLAP = 100;
-const EMBED_BATCH_SIZE = 100;
+// Bigger chunks + a hard cap keep huge textbooks within free-tier embedding
+// quotas; chunks are sampled evenly so the whole book stays covered.
+const CHUNK_SIZE = 2000;
+const CHUNK_OVERLAP = 200;
+const MAX_RAG_CHUNKS = 150;
+const EMBED_BATCH_SIZE = 25;
+const EMBED_BATCH_PAUSE_MS = 1500;
 const MAX_CUSTOM_INSTRUCTIONS_CHARS = 2000;
 
 let genAIInstance = null;
@@ -22,6 +27,52 @@ function getClient() {
   }
   if (!genAIInstance) genAIInstance = new GoogleGenerativeAI(apiKey);
   return genAIInstance;
+}
+
+// Typed error so API routes can map failures to actionable HTTP responses
+// instead of a generic 500.
+export class AIProcessingError extends Error {
+  constructor(message, code) {
+    super(message);
+    this.code = code; // 'RATE_LIMIT' | 'BAD_OUTPUT' | 'UNKNOWN'
+  }
+}
+
+function isRateLimitError(err) {
+  const msg = String(err?.message || '');
+  return (
+    err?.status === 429 ||
+    msg.includes('429') ||
+    msg.includes('RESOURCE_EXHAUSTED') ||
+    msg.toLowerCase().includes('quota')
+  );
+}
+
+// The API's 429 payload often includes a suggested retryDelay ("retryDelay":"14s")
+function suggestedRetryMs(err) {
+  const match = String(err?.message || '').match(/retryDelay"?\s*:\s*"?(\d+)s/);
+  return match ? Number(match[1]) * 1000 : null;
+}
+
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+// Retry transient failures (429 rate limits, 5xx blips) with backoff so a
+// single free-tier hiccup doesn't kill an entire upload.
+async function withRetry(fn, { retries = 3, baseDelayMs = 2500, label = 'gemini' } = {}) {
+  let lastError;
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    try {
+      return await fn();
+    } catch (err) {
+      lastError = err;
+      const retriable = isRateLimitError(err) || err?.status >= 500;
+      if (!retriable || attempt === retries) break;
+      const delay = Math.min(suggestedRetryMs(err) ?? baseDelayMs * 2 ** attempt, 30_000);
+      console.warn(`${label}: attempt ${attempt + 1} failed (${String(err?.message).slice(0, 120)}), retrying in ${delay}ms`);
+      await sleep(delay);
+    }
+  }
+  throw lastError;
 }
 
 // Gemini occasionally wraps JSON in markdown fences even in JSON mode.
@@ -152,40 +203,68 @@ Output a JSON object with exactly two arrays: "nodes" and "links".
 - "target": The id of the target node.
 
 Limit the output to a maximum of 30 nodes to keep the graph readable, prioritizing the most important concepts.
-
+${text.length > MAX_PROMPT_CHARS ? `
+NOTE: The document is large, so only the first portion is included below. Treat it as representative and build the best graph you can from it.
+` : ''}
 TEXT TO PROCESS:
 ---
 ${text.substring(0, MAX_PROMPT_CHARS)}
 ---
 `;
 
+  // 1. Graph generation — retried on rate limits, fatal if it never succeeds
+  let graphData;
   try {
     const parts = [{ text: promptText }, ...images];
-    const result = await model.generateContent({ contents: [{ role: 'user', parts }] });
-    const graphData = sanitizeGraph(parseModelJson(result.response.text()));
+    const result = await withRetry(
+      () => model.generateContent({ contents: [{ role: 'user', parts }] }),
+      { label: 'graph-generation' }
+    );
+    graphData = sanitizeGraph(parseModelJson(result.response.text()));
+  } catch (error) {
+    console.error('Error generating graph with Gemini:', error);
+    if (isRateLimitError(error)) {
+      throw new AIProcessingError(
+        'The free Gemini API quota is temporarily exhausted. Wait a minute and try again.',
+        'RATE_LIMIT'
+      );
+    }
+    throw new AIProcessingError('Failed to process textbook with AI.', 'UNKNOWN');
+  }
 
-    // Generate embeddings for RAG, in batches instead of one call per chunk
-    const chunks = chunkText(text, CHUNK_SIZE).filter(c => c.trim().length > 10);
-    const embeddingModel = genAI.getGenerativeModel({ model: EMBEDDING_MODEL });
-    const chunkObjects = [];
+  // 2. Embeddings for RAG — best-effort. On a free-tier key a huge book can
+  // exhaust the embedding quota; we keep whatever succeeded so the graph
+  // still saves and chat works over the embedded portion.
+  const chunks = sampleChunks(chunkText(text, CHUNK_SIZE).filter(c => c.trim().length > 10));
+  const embeddingModel = genAI.getGenerativeModel({ model: EMBEDDING_MODEL });
+  const chunkObjects = [];
+  let embeddingsPartial = false;
 
-    for (let i = 0; i < chunks.length; i += EMBED_BATCH_SIZE) {
-      const batch = chunks.slice(i, i + EMBED_BATCH_SIZE);
-      const { embeddings } = await embeddingModel.batchEmbedContents({
-        requests: batch.map(chunk => ({
-          content: { role: 'user', parts: [{ text: chunk }] },
-        })),
-      });
+  for (let i = 0; i < chunks.length; i += EMBED_BATCH_SIZE) {
+    const batch = chunks.slice(i, i + EMBED_BATCH_SIZE);
+    try {
+      const { embeddings } = await withRetry(
+        () =>
+          embeddingModel.batchEmbedContents({
+            requests: batch.map(chunk => ({
+              content: { role: 'user', parts: [{ text: chunk }] },
+            })),
+          }),
+        { label: `embeddings-batch-${i / EMBED_BATCH_SIZE + 1}` }
+      );
       batch.forEach((chunk, j) => {
         chunkObjects.push({ text: chunk, embedding: embeddings[j].values });
       });
+    } catch (error) {
+      console.error('Embedding batch failed permanently, continuing with partial coverage:', error?.message);
+      embeddingsPartial = true;
+      break;
     }
-
-    return { graphData, chunks: chunkObjects };
-  } catch (error) {
-    console.error('Error processing text with Gemini:', error);
-    throw new Error('Failed to process textbook with AI.');
+    // Brief pause between batches to stay under free-tier requests-per-minute
+    if (i + EMBED_BATCH_SIZE < chunks.length) await sleep(EMBED_BATCH_PAUSE_MS);
   }
+
+  return { graphData, chunks: chunkObjects, embeddingsPartial };
 }
 
 // Simple overlapping chunker
@@ -196,6 +275,18 @@ function chunkText(text, chunkSize) {
     chunks.push(text.substring(i, i + chunkSize));
   }
   return chunks;
+}
+
+// Evenly sample down to MAX_RAG_CHUNKS so a 1000-page book covers its whole
+// span within free-tier embedding quotas instead of embedding only the start.
+function sampleChunks(chunks) {
+  if (chunks.length <= MAX_RAG_CHUNKS) return chunks;
+  const stride = chunks.length / MAX_RAG_CHUNKS;
+  const sampled = [];
+  for (let i = 0; i < MAX_RAG_CHUNKS; i++) {
+    sampled.push(chunks[Math.floor(i * stride)]);
+  }
+  return sampled;
 }
 
 export async function chatWithTextbook(query, contextTexts) {
@@ -211,13 +302,33 @@ STUDENT QUESTION:
 ${query}
 `;
 
-  const result = await model.generateContent(prompt);
-  return result.response.text();
+  try {
+    const result = await withRetry(() => model.generateContent(prompt), { retries: 2, label: 'chat' });
+    return result.response.text();
+  } catch (error) {
+    if (isRateLimitError(error)) {
+      throw new AIProcessingError(
+        'The free Gemini API quota is temporarily exhausted. Wait a minute and try again.',
+        'RATE_LIMIT'
+      );
+    }
+    throw error;
+  }
 }
 
 export async function getQueryEmbedding(query) {
   const genAI = getClient();
   const embeddingModel = genAI.getGenerativeModel({ model: EMBEDDING_MODEL });
-  const result = await embeddingModel.embedContent(query);
-  return result.embedding.values;
+  try {
+    const result = await withRetry(() => embeddingModel.embedContent(query), { retries: 2, label: 'query-embedding' });
+    return result.embedding.values;
+  } catch (error) {
+    if (isRateLimitError(error)) {
+      throw new AIProcessingError(
+        'The free Gemini API quota is temporarily exhausted. Wait a minute and try again.',
+        'RATE_LIMIT'
+      );
+    }
+    throw error;
+  }
 }
