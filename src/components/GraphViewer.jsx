@@ -2,10 +2,11 @@
 import { useRef, useCallback, useEffect, useState } from 'react';
 import dynamic from 'next/dynamic';
 import * as THREE from 'three';
+import { masteryHSL } from '@/lib/mastery-colors';
 
 const ForceGraph3D = dynamic(() => import('react-force-graph-3d'), { ssr: false });
 
-export default function GraphViewer({ graphData, onNodeClick }) {
+export default function GraphViewer({ graphData, onNodeClick, colorMode = 'importance', masteryByNode = {} }) {
   const fgRef = useRef();
   // This component is only loaded client-side (dynamic import with ssr: false),
   // so window is available during the initial render.
@@ -25,6 +26,12 @@ export default function GraphViewer({ graphData, onNodeClick }) {
     window.addEventListener('resize', handleResize);
     return () => window.removeEventListener('resize', handleResize);
   }, []);
+
+  // Re-render node objects when the colour mode or mastery data changes, since
+  // react-force-graph caches the Three.js object per node otherwise.
+  useEffect(() => {
+    fgRef.current?.refresh?.();
+  }, [colorMode, masteryByNode]);
 
   const handleClick = useCallback(node => {
     // Aim at node from outside it
@@ -60,16 +67,27 @@ export default function GraphViewer({ graphData, onNodeClick }) {
         linkWidth={1.5}
         linkColor={() => 'rgba(255,255,255,0.2)'}
         nodeThreeObject={node => {
-          // Custom glowing sphere material
           const color = new THREE.Color();
-          // Use importance to color from blue to red
-          const hue = (10 - (node.importance || 5)) / 10 * 0.6; // 0.6 is blue, 0 is red
-          color.setHSL(hue, 1, 0.5);
+          let opacity = 0.9;
+
+          if (colorMode === 'mastery') {
+            // Colour by the learner's mastery: red (unknown) → green (mastered).
+            const entry = masteryByNode[node.id];
+            const mastery = entry?.mastery ?? 0;
+            const { h, s, l } = masteryHSL(mastery);
+            color.setHSL(h, s, l);
+            // Dim not-yet-studied concepts so attention goes to what's in progress.
+            opacity = (entry?.level ?? 'new') === 'new' ? 0.45 : 0.92;
+          } else {
+            // Colour by exam importance: blue (low) → red (high).
+            const hue = (10 - (node.importance || 5)) / 10 * 0.6;
+            color.setHSL(hue, 1, 0.5);
+          }
 
           const material = new THREE.MeshPhongMaterial({
             color: color,
             transparent: true,
-            opacity: 0.9,
+            opacity,
             shininess: 100,
           });
 

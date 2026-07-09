@@ -2,6 +2,7 @@ import sqlite3 from 'sqlite3';
 import { open } from 'sqlite';
 import path from 'path';
 import { cosineSimilarity } from './similarity';
+import { updateMastery, PRIOR_ALPHA, PRIOR_BETA, effectiveMastery } from './mastery';
 
 // Cache on globalThis so Next.js dev-server hot reloads reuse the same
 // connection instead of leaking one per reload.
@@ -64,6 +65,21 @@ export async function openDb() {
 
     CREATE INDEX IF NOT EXISTS idx_flashcards_doc_due ON flashcards(doc_id, next_due);
     CREATE INDEX IF NOT EXISTS idx_flashcards_review ON flashcards(last_review);
+
+    CREATE TABLE IF NOT EXISTS concept_mastery (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      doc_id INTEGER NOT NULL,
+      node_id TEXT NOT NULL,
+      alpha REAL DEFAULT ${PRIOR_ALPHA},
+      beta REAL DEFAULT ${PRIOR_BETA},
+      attempts INTEGER DEFAULT 0,
+      correct_count INTEGER DEFAULT 0,
+      last_practiced DATETIME,
+      FOREIGN KEY (doc_id) REFERENCES documents(id) ON DELETE CASCADE,
+      UNIQUE(doc_id, node_id)
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_mastery_doc ON concept_mastery(doc_id);
   `);
 
   globalForDb.__scholarDb = db;
@@ -141,4 +157,58 @@ export async function getDocumentGraph(docId) {
 export async function getAllDocuments() {
   const db = await openDb();
   return db.all('SELECT id, filename, created_at FROM documents ORDER BY created_at DESC');
+}
+
+// --- Mastery ---------------------------------------------------------------
+
+// Record one graded quiz answer for a concept and return its updated mastery.
+// The Bayesian update itself lives in the pure `mastery` module; this function
+// only persists the new belief state.
+export async function recordMasteryAttempt(docId, nodeId, correct, difficulty = 'medium') {
+  const db = await openDb();
+  const row = await db.get(
+    'SELECT alpha, beta, attempts, correct_count FROM concept_mastery WHERE doc_id = ? AND node_id = ?',
+    [docId, nodeId]
+  );
+
+  const prev = row
+    ? { alpha: row.alpha, beta: row.beta }
+    : { alpha: PRIOR_ALPHA, beta: PRIOR_BETA };
+  const next = updateMastery(prev, correct, difficulty);
+  const attempts = (row?.attempts || 0) + 1;
+  const correctCount = (row?.correct_count || 0) + (correct ? 1 : 0);
+
+  if (row) {
+    await db.run(
+      `UPDATE concept_mastery
+       SET alpha = ?, beta = ?, attempts = ?, correct_count = ?, last_practiced = datetime('now')
+       WHERE doc_id = ? AND node_id = ?`,
+      [next.alpha, next.beta, attempts, correctCount, docId, nodeId]
+    );
+  } else {
+    await db.run(
+      `INSERT INTO concept_mastery (doc_id, node_id, alpha, beta, attempts, correct_count, last_practiced)
+       VALUES (?, ?, ?, ?, ?, ?, datetime('now'))`,
+      [docId, nodeId, next.alpha, next.beta, attempts, correctCount]
+    );
+  }
+
+  return {
+    nodeId,
+    attempts,
+    correctCount,
+    mastery: effectiveMastery(next, attempts),
+  };
+}
+
+// Raw mastery rows for a document, keyed by node_id.
+export async function getMasteryRows(docId) {
+  const db = await openDb();
+  const rows = await db.all(
+    'SELECT node_id, alpha, beta, attempts, correct_count, last_practiced FROM concept_mastery WHERE doc_id = ?',
+    [docId]
+  );
+  const byNode = {};
+  for (const r of rows) byNode[r.node_id] = r;
+  return byNode;
 }

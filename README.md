@@ -1,8 +1,8 @@
 # ScholarNode
 
-Turn any PDF textbook into an **interactive 3D knowledge graph** — with AI-generated concept summaries, auto-built flashcards, spaced-repetition review, and a RAG-powered tutor you can chat with about the material.
+Turn any PDF textbook into an **interactive 3D knowledge graph that tracks how close you are to exam-ready** — with AI-generated summaries, adaptive quizzing, spaced-repetition review, a per-concept mastery engine, and a RAG-powered tutor you can chat with about the material.
 
-Upload a PDF (optionally alongside a photo of your syllabus and a custom prompt), and ScholarNode extracts the text, asks Gemini to distill it into interconnected concepts, renders them as a force-directed 3D graph, and indexes the full document so you can ask grounded questions about it.
+Upload a PDF (optionally alongside a photo of your syllabus and a custom prompt), and ScholarNode extracts the text, asks Gemini to distill it into interconnected concepts, renders them as a force-directed 3D graph, and indexes the full document so you can ask grounded questions about it. As you practice, the graph recolours into a personal **mastery map** and a dashboard shows your live exam-readiness and what to study next.
 
 Built with Next.js (App Router), React 19, Three.js, Google Gemini, and SQLite.
 
@@ -10,7 +10,14 @@ Built with Next.js (App Router), React 19, Three.js, Google Gemini, and SQLite.
 
 ## Features
 
-- **PDF → 3D knowledge graph.** Concepts become nodes (sized/coloured by exam importance); relationships become links you can fly through.
+### The Mastery Engine (the learning loop)
+- **Per-concept mastery.** Every concept has a mastery score derived from your quiz performance using a Bayesian (Beta-Bernoulli) belief model — evidence-weighted by question difficulty.
+- **Adaptive quizzing.** Generate quizzes per concept whose difficulty scales with your current mastery (weak → recall; strong → application & misconceptions). Every answer updates your mastery in real time.
+- **Mastery map.** Toggle the 3D graph from "Importance" to "My Mastery" and watch concepts recolour red → green as you learn; unstudied concepts dim so your eye goes to what's in progress.
+- **Exam-readiness dashboard.** An importance-weighted readiness %, a mastered/learning/needs-work/not-started breakdown, and a ranked list of the highest-leverage concepts to study next — one click drops you into a quiz for the weakest one.
+
+### Content & study tools
+- **PDF → 3D knowledge graph.** Concepts become nodes (sized by exam importance); relationships become links you can fly through.
 - **Multimodal, steerable generation.** Attach reference photos (syllabus, extra pages, handwritten notes) and free-text instructions like *"focus on chapters 3–5"* — Gemini factors them into what it emphasises.
 - **Auto study material.** Every concept comes with an engaging summary, key formulas, an active-recall flashcard, and an exam-style MCQ.
 - **Spaced-repetition review.** Flashcards are scheduled with the SM-2 algorithm (the one behind Anki); a daily review queue surfaces cards exactly when you're about to forget them.
@@ -84,13 +91,14 @@ Open [http://localhost:3000](http://localhost:3000), upload a PDF, and click **G
         │  4. persist graph + flashcards  │        └──────────────────────────────────────┘
         └────────────────┬────────────────┘
                          ▼
-                 ┌───────────────┐     GET /api/graphs, /api/graphs/[id]
-                 │  SQLite       │     POST /api/review/grade, GET /api/review/queue
-                 │  documents    │
-                 │  graphs       │
-                 │  chunks       │
-                 │  flashcards   │
-                 └───────────────┘
+                 ┌────────────────┐    GET  /api/graphs, /api/graphs/[id]
+                 │  SQLite        │    POST /api/review/grade, GET /api/review/queue
+                 │  documents     │    POST /api/quiz/generate  (adaptive quiz)
+                 │  graphs        │    POST /api/mastery/record (Bayesian update)
+                 │  chunks        │    GET  /api/mastery        (dashboard + map)
+                 │  flashcards    │
+                 │  concept_mastery│
+                 └────────────────┘
 ```
 
 See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the full request lifecycle and data model.
@@ -105,18 +113,24 @@ src/
 │   └── api/
 │       ├── upload/route.js       # PDF + images + prompt → graph + embeddings → SQLite
 │       ├── chat/route.js         # RAG chat endpoint
-│       ├── graphs/route.js       # List saved documents
-│       ├── graphs/[id]/route.js  # Fetch a saved graph
-│       └── review/               # Spaced-repetition queue + grading
+│       ├── graphs/…              # List / fetch saved graphs
+│       ├── review/               # Spaced-repetition queue + grading
+│       ├── quiz/generate/route.js  # Adaptive quiz for a concept
+│       └── mastery/              # Record answers + dashboard/mastery-map data
 ├── components/
-│   ├── GraphViewer.jsx          # 3D force-directed graph (Three.js)
-│   ├── SidePanel.jsx            # Node details, flashcards, MCQs, tutor chat
+│   ├── GraphViewer.jsx          # 3D graph; recolours by importance OR mastery
+│   ├── SidePanel.jsx            # Node details, flashcards, quiz, tutor chat
+│   ├── QuizPanel.jsx            # Adaptive quiz flow that updates mastery
+│   ├── MasteryDashboard.jsx     # Exam-readiness %, breakdown, weak spots
 │   └── ReviewMode.jsx           # Flip-card spaced-repetition session
 └── lib/
-    ├── ai/processor.js          # Gemini I/O: graph generation, embeddings, chat, retries
-    ├── graph.js                 # Pure: parse + sanitize model output  (unit-tested)
-    ├── similarity.js            # Pure: cosine similarity              (unit-tested)
-    ├── spaced-repetition.js     # SM-2 scheduling                      (unit-tested)
+    ├── ai/processor.js          # Gemini I/O: graph gen, embeddings, chat, quiz, retries
+    ├── graph.js                 # Pure: parse + sanitize graph output   (unit-tested)
+    ├── quiz.js                  # Pure: sanitize AI quiz output         (unit-tested)
+    ├── mastery.js               # Pure: Bayesian mastery + readiness     (unit-tested)
+    ├── mastery-colors.js        # Pure: shared mastery colour vocabulary
+    ├── similarity.js            # Pure: cosine similarity                (unit-tested)
+    ├── spaced-repetition.js     # SM-2 scheduling                        (unit-tested)
     ├── db.js                    # SQLite schema + queries
     └── rate-limit.js            # Per-client in-memory rate limiter
 ```
@@ -125,7 +139,7 @@ src/
 
 ## Testing
 
-The pure-logic core — graph sanitization, cosine similarity, and SM-2 scheduling — is separated from I/O and covered by fast unit tests:
+The pure-logic core — graph/quiz sanitization, cosine similarity, SM-2 scheduling, and the Bayesian mastery engine — is separated from I/O and covered by fast unit tests:
 
 ```bash
 npm test
@@ -135,6 +149,9 @@ npm test
 ✓ src/lib/similarity.test.js        (7 tests)
 ✓ src/lib/spaced-repetition.test.js (8 tests)
 ✓ src/lib/graph.test.js             (13 tests)
+✓ src/lib/quiz.test.js              (10 tests)
+✓ src/lib/mastery.test.js           (18 tests)
+—— 56 tests
 ```
 
 ---
@@ -161,7 +178,7 @@ npm test
 
 - **Graph scope.** The graph is built from the first ~80k characters (~40–50 pages) of a document to fit one free-tier request; RAG/chat covers the whole book via sampled embeddings.
 - **Single-user.** No accounts or per-user ownership yet.
-- **Next:** user auth · streaming chat responses · sqlite-vec / pgvector for scalable retrieval · Anki export · a progress/mastery dashboard.
+- **Next:** user auth · streaming chat responses · sqlite-vec / pgvector for scalable retrieval · Anki export · a guided multi-concept study session that walks the whole weak-spot queue · mastery decay over time.
 
 ---
 

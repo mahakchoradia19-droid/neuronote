@@ -1,5 +1,6 @@
 import { GoogleGenerativeAI } from '@google/generative-ai';
 import { parseModelJson, sanitizeGraph } from '../graph';
+import { sanitizeQuiz } from '../quiz';
 
 // Models are env-overridable. Defaults are chosen to work on the FREE tier:
 // gemini-2.5-flash has the most generous free quota; gemini-2.5-pro has
@@ -280,5 +281,49 @@ export async function getQueryEmbedding(query) {
       );
     }
     throw error;
+  }
+}
+
+// Generate an adaptive multiple-choice quiz for a single concept. `difficulty`
+// is a target tier ('easy' | 'medium' | 'hard') chosen by the caller based on
+// the learner's current mastery, so weak concepts get gentler questions and
+// strong ones get harder, application-style questions.
+export async function generateQuiz(concept, { count = 4, difficulty = 'medium' } = {}) {
+  const genAI = getClient();
+  const model = genAI.getGenerativeModel({
+    model: CHAT_MODEL,
+    generationConfig: { responseMimeType: 'application/json' },
+  });
+
+  const prompt = `You are an exam-writer creating retrieval-practice questions for a student studying the concept below.
+
+CONCEPT: ${concept.label}
+SUMMARY: ${concept.summary || '(no summary provided)'}
+${concept.formulas ? `KEY FORMULAS/FACTS: ${concept.formulas}` : ''}
+
+Write ${count} multiple-choice questions at a "${difficulty}" difficulty level.
+- "easy": recall/definition. "medium": understanding/comparison. "hard": application, edge cases, and common misconceptions.
+- Each question must have exactly 4 plausible options with only one correct answer.
+- Distractors should be tempting, not obviously wrong.
+
+Return a JSON object: { "questions": [ { "question": string, "options": [4 strings], "correctIndex": 0-3, "explanation": "why the answer is right and the distractors are wrong", "difficulty": "easy"|"medium"|"hard" } ] }`;
+
+  try {
+    const result = await withRetry(() => model.generateContent(prompt), { retries: 2, label: 'quiz' });
+    const questions = sanitizeQuiz(parseModelJson(result.response.text()), { max: count });
+    if (questions.length === 0) {
+      throw new AIProcessingError('The AI did not return any usable questions. Try again.', 'BAD_OUTPUT');
+    }
+    return questions;
+  } catch (error) {
+    if (error instanceof AIProcessingError) throw error;
+    if (isRateLimitError(error)) {
+      throw new AIProcessingError(
+        'The free Gemini API quota is temporarily exhausted. Wait a minute and try again.',
+        'RATE_LIMIT'
+      );
+    }
+    console.error('Quiz generation error:', error);
+    throw new AIProcessingError('Failed to generate a quiz. Please try again.', 'UNKNOWN');
   }
 }

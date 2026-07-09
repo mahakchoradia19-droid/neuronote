@@ -1,8 +1,10 @@
 'use client';
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import dynamic from 'next/dynamic';
 import { motion } from 'framer-motion';
+import { Target, Star } from 'lucide-react';
 import SidePanel from '@/components/SidePanel';
+import MasteryDashboard from '@/components/MasteryDashboard';
 
 // Dynamically import GraphViewer because it relies on window
 const GraphViewer = dynamic(() => import('@/components/GraphViewer'), { ssr: false });
@@ -17,9 +19,16 @@ export default function Home() {
   const [isUploading, setIsUploading] = useState(false);
   const [graphData, setGraphData] = useState(null);
   const [selectedNode, setSelectedNode] = useState(null);
+  const [panelTab, setPanelTab] = useState('summary');
+  const [panelSignal, setPanelSignal] = useState(0);
   const [savedGraphs, setSavedGraphs] = useState([]);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+
+  // Mastery Engine state
+  const [masteryByNode, setMasteryByNode] = useState({});
+  const [masterySummary, setMasterySummary] = useState(null);
+  const [colorMode, setColorMode] = useState('importance'); // 'importance' | 'mastery'
 
   useEffect(() => {
     fetch('/api/graphs')
@@ -31,6 +40,32 @@ export default function Home() {
       })
       .catch(err => console.error("Error fetching graphs:", err));
   }, []);
+
+  const refreshMastery = useCallback(async (docId) => {
+    if (!docId) return;
+    try {
+      const res = await fetch(`/api/mastery?docId=${docId}`);
+      if (!res.ok) return;
+      const data = await res.json();
+      setMasteryByNode(data.masteryByNode || {});
+      setMasterySummary(data.summary || null);
+    } catch (err) {
+      console.error('Error fetching mastery:', err);
+    }
+  }, []);
+
+  // Open a concept in the side panel on a given tab (bumps a signal so the
+  // panel switches tabs even when re-selecting the same concept).
+  const selectNode = useCallback((node, tab = 'summary') => {
+    setSelectedNode(node);
+    setPanelTab(tab);
+    setPanelSignal(s => s + 1);
+  }, []);
+
+  const selectConceptById = useCallback((nodeId, tab = 'quiz') => {
+    const node = graphData?.nodes?.find(n => n.id === nodeId);
+    if (node) selectNode(node, tab);
+  }, [graphData, selectNode]);
 
   const handleUpload = async (e) => {
     e.preventDefault();
@@ -78,7 +113,8 @@ export default function Home() {
       if (!res.ok) throw new Error('Failed to load graph');
       const data = await res.json();
       setGraphData(data);
-      setSelectedNode(null); 
+      setSelectedNode(null);
+      refreshMastery(docId);
     } catch (err) {
       setError(err.message);
     }
@@ -89,9 +125,14 @@ export default function Home() {
 
       {/* 3D Background Layer */}
       {graphData ? (
-        <GraphViewer graphData={graphData} onNodeClick={setSelectedNode} />
+        <GraphViewer
+          graphData={graphData}
+          onNodeClick={(node) => selectNode(node, 'summary')}
+          colorMode={colorMode}
+          masteryByNode={masteryByNode}
+        />
       ) : (
-        <motion.div 
+        <motion.div
           initial={{ opacity: 0 }}
           animate={{ opacity: 0.5 }}
           style={{ position: 'absolute', top: '50%', left: '50%', transform: 'translate(-50%, -50%)', pointerEvents: 'none' }}
@@ -100,8 +141,57 @@ export default function Home() {
         </motion.div>
       )}
 
-      {/* Side Panel for Node Details & AI Tutor */}
-      <SidePanel node={selectedNode} docId={graphData ? graphData.docId : null} onClose={() => setSelectedNode(null)} />
+      {/* Colour-mode toggle: Importance vs. My Mastery (top-centre) */}
+      {graphData && (
+        <motion.div
+          initial={{ y: -60, opacity: 0 }}
+          animate={{ y: 0, opacity: 1 }}
+          transition={{ delay: 0.3 }}
+          className="glass-panel"
+          style={{
+            position: 'absolute', top: '20px', left: '50%', transform: 'translateX(-50%)',
+            zIndex: 10, display: 'flex', gap: '4px', padding: '5px', borderRadius: '12px',
+          }}
+        >
+          {[
+            { key: 'importance', label: 'Importance', Icon: Star },
+            { key: 'mastery', label: 'My Mastery', Icon: Target },
+          ].map(({ key, label, Icon }) => (
+            <button
+              key={key}
+              onClick={() => setColorMode(key)}
+              style={{
+                display: 'flex', alignItems: 'center', gap: '6px', padding: '7px 14px',
+                borderRadius: '8px', border: 'none', cursor: 'pointer', fontSize: '0.82rem', fontWeight: 700,
+                background: colorMode === key ? 'var(--primary)' : 'transparent',
+                color: colorMode === key ? 'white' : '#94a3b8',
+              }}
+            >
+              <Icon size={15} /> {label}
+            </button>
+          ))}
+        </motion.div>
+      )}
+
+      {/* Side Panel for Node Details, Quiz & AI Tutor */}
+      <SidePanel
+        node={selectedNode}
+        docId={graphData ? graphData.docId : null}
+        masteryByNode={masteryByNode}
+        openTab={panelTab}
+        openSignal={panelSignal}
+        onMasteryChange={() => refreshMastery(graphData?.docId)}
+        onClose={() => setSelectedNode(null)}
+      />
+
+      {/* Exam-readiness dashboard (bottom-left) */}
+      {graphData && (
+        <MasteryDashboard
+          summary={masterySummary}
+          onSelectConcept={(id) => selectConceptById(id, 'quiz')}
+          onStartSession={(weakSpots) => weakSpots[0] && selectConceptById(weakSpots[0].id, 'quiz')}
+        />
+      )}
 
       {/* Main Glassmorphic UI Overlay (Top Left) */}
       <motion.div 
