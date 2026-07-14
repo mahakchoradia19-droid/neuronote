@@ -210,7 +210,7 @@ export default function Home() {
         }}
       >
         <h1 style={{ fontSize: '1.8rem', marginBottom: '5px', color: 'var(--primary)', fontWeight: 800, background: 'linear-gradient(90deg, #3b82f6, #8b5cf6)', WebkitBackgroundClip: 'text', WebkitTextFillColor: 'transparent' }}>
-          ScholarNode
+          NeuroNote
         </h1>
         <p style={{ color: '#94a3b8', fontSize: '0.9rem', marginBottom: '20px' }}>
           Turn any PDF into a 3D knowledge graph

@@ -1,5 +1,5 @@
 {
-  "name": "scholarnode",
+  "name": "neuronote",
   "version": "1.0.0",
   "private": true,
   "description": "Turn any PDF textbook into an interactive 3D knowledge graph with AI-generated summaries, flashcards, spaced-repetition review, and a RAG-powered tutor.",

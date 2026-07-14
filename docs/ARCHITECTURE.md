@@ -1,11 +1,11 @@
 # Architecture
 
-This document describes how ScholarNode is put together: the request
+This document describes how NeuroNote is put together: the request
 lifecycles, the data model, and the reasoning behind the module boundaries.
 
 ## Overview
 
-ScholarNode is a single Next.js (App Router) application. The browser renders
+NeuroNote is a single Next.js (App Router) application. The browser renders
 the UI and 3D graph; server-side route handlers under `src/app/api/` handle PDF
 processing, AI calls, retrieval, and persistence. State lives in a local SQLite
 database. Google Gemini provides both generation and embeddings.

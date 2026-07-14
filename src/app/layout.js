@@ -12,9 +12,9 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata = {
-  title: "ScholarNode — AI 3D Knowledge Graphs",
+  title: "NeuroNote — AI 3D Knowledge Graphs",
   description:
-    "Turn any PDF textbook into an interactive 3D knowledge graph with AI-generated summaries, flashcards, MCQs, and a RAG-powered tutor.",
+    "Turn textbooks into interactive 3D mastery maps.",
 };
 
 export default function RootLayout({ children }) {
